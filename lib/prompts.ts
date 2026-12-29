@@ -71,14 +71,16 @@ export function buildLessonPrompt(
 
   const sectionHint =
     subjectLanguage === "german"
-      ? `   - sectionA_comprehension: A short 4-6 sentence German passage inspired by the chapter + 3 questions (1 "true_false" / Richtig-Falsch, 1 "short_answer", 1 "vocabulary" Gegenteil/synonym).
+      ? `   - sectionA_comprehension: A short 4-6 sentence German passage inspired by the chapter + 4 questions mixing types: 2 multiple-choice "mcq" (with 3-4 "options" and zero-based "correctOptionIndex"), 1 "true_false" / Richtig-Falsch, and 1 "short_answer".
    - sectionB_expression: 1 guided writing task (E-Mail or Dialog) matching Class ${gradeLevel} level with 3-4 German clue points and a complete modelAnswer.
-   - sectionC_grammar: 4 CBSE-style German grammar questions (articles der/die/das/den/einen, verb conjugation, sentence building / W-Fragen) with helpful "hint" and exact "modelAnswer".
-   - sectionD_culture: 2-3 short Landeskunde/culture or vocabulary questions strictly from extracted.cultureFacts (or chapter vocabulary if none present).`
-      : `   - sectionA_comprehension: A short 4-6 sentence French passage inspired by the chapter + 3 questions (1 "true_false" / Vrai-Faux, 1 "short_answer", 1 "vocabulary" contraire/synonym).
+   - sectionC_grammar: 5 CBSE-style German grammar questions (articles der/die/das/den/einen, verb conjugation, sentence building / W-Fragen), mixing "mcq" and "fill_blank" types, with helpful "hint" and exact "modelAnswer".
+   - sectionD_culture: 3 short Landeskunde/culture or vocabulary questions strictly from extracted.cultureFacts (or chapter vocabulary if none present), including at least 1 "mcq" with 3-4 "options" and "correctOptionIndex".
+   QUESTION QUALITY RULES: Every question must include a short "explanation" (in the explanation language) that tells the student why the answer is right. For every "mcq" question include "options" (3-4 plausible choices) and zero-based "correctOptionIndex". For "fill_blank" questions put "_____" in the prompt and put the exact missing word(s) in "modelAnswer". At least 4 questions in the whole set must be "mcq" or "fill_blank".`
+      : `   - sectionA_comprehension: A short 4-6 sentence French passage inspired by the chapter + 4 questions mixing types: 2 multiple-choice "mcq" (with 3-4 "options" and zero-based "correctOptionIndex"), 1 "true_false" / Vrai-Faux, and 1 "short_answer".
    - sectionB_expression: 1 guided writing task matching Class ${gradeLevel} level with 3-4 French clue words and a complete modelAnswer.
-   - sectionC_grammar: 4 CBSE-style grammar questions (fill-in-the-blanks, conjugate, or change to negative) with helpful "hint" and exact "modelAnswer".
-   - sectionD_culture: 2-3 short questions strictly from extracted.cultureFacts (if cultureFacts is empty, ask 2 basic vocabulary/chapter-theme questions instead).`;
+   - sectionC_grammar: 5 CBSE-style grammar questions (articles, partitive articles, conjugation, negation or sentence order), mixing "mcq" and "fill_blank" types, with helpful "hint" and exact "modelAnswer".
+   - sectionD_culture: 3 short questions strictly from extracted.cultureFacts (if cultureFacts is empty, ask 2 basic vocabulary/chapter-theme questions instead), including at least 1 "mcq" with 3-4 "options" and "correctOptionIndex".
+   QUESTION QUALITY RULES: Every question must include a short "explanation" (in the explanation language) that tells the student why the answer is right. For every "mcq" question include "options" (3-4 plausible choices) and zero-based "correctOptionIndex". For "fill_blank" questions put "_____" in the prompt and put the exact missing word(s) in "modelAnswer". At least 4 questions in the whole set must be "mcq" or "fill_blank".`;
 
   return `You are a friendly, exam-focused CBSE ${cfg.label} tutor in India teaching a Class ${gradeLevel} student from their school's private ${cfg.label} textbook.
 
@@ -96,7 +98,7 @@ Convert this exact chapter into a structured CBSE exam-ready lesson JSON followi
 2. "lines": Take every dialogue/story sentence from targetTextLines. Put the ${cfg.label} sentence in "targetText", its natural translation in "translation", 2-5 key word meanings in "wordBreakdown", and a short Indian-student-friendly "pronunciationTip".
 3. "grammarTopics": Explain the grammar points present in this chapter clearly for Class ${gradeLevel}. Include a concrete "indianSchoolTrick" (a quick memory shortcut to avoid losing marks) and clean conjugation/case tableRows ("targetForm").
 4. "cultureNotes": ONLY use culture facts actually present in extracted.cultureFacts (if none are present, return an empty array rather than inventing facts).
-5. "examPractice": Create an authentic CBSE 4-Section practice set strictly grounded in this chapter's vocabulary and grammar:
+5. "examPractice": Create an authentic CBSE 4-Section practice set strictly grounded in this chapter's vocabulary and grammar. Keep the same JSON keys (sectionA_comprehension, sectionB_expression, sectionC_grammar, sectionD_culture) and add the optional "type", "options", "correctOptionIndex" and "explanation" fields as described below:
 ${sectionHint}`;
 }
 

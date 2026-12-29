@@ -1,27 +1,64 @@
 "use client";
 
 import Link from "next/link";
-import React, { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useRouter } from "next/navigation";
+import React, {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { AuthBar } from "@/components/AuthBar";
-import { ExamPracticePanel } from "@/components/ExamPracticePanel";
+import {
+  IconArrowLeft,
+  IconCamera,
+  IconChart,
+  IconGraduation,
+  IconPen,
+  IconSparkles,
+} from "@/components/AppIcons";
+import { LandingHome, type LearningPrefs } from "@/components/LandingHome";
 import { LessonReader } from "@/components/LessonReader";
+import { PracticeMode } from "@/components/PracticeMode";
+import { ScanPanel } from "@/components/ScanPanel";
 import { APP_CONFIG } from "@/lib/appConfig";
 import {
   CompressedImageResult,
   compressImageFile,
 } from "@/lib/imageCompression";
-import { LANGUAGE_CONFIG, SubjectLanguage } from "@/lib/languages";
+import { LANGUAGE_CONFIG } from "@/lib/languages";
 import {
-  ChapterLesson,
-  ExplanationLanguage,
-  GradeLevel,
-} from "@/lib/schemas";
+  clearChapterProgress,
+  getLessonProgressServerSnapshot,
+  getLessonProgressSnapshot,
+  markChapterOpened,
+  parseLessonProgress,
+  subscribeLessonProgress,
+  updateLessonProgress,
+} from "@/lib/lessonProgress";
+import {
+  getLocalAttemptsServerSnapshot,
+  getLocalAttemptsSnapshot,
+  subscribeLocalAttempts,
+} from "@/lib/progressLocal";
+import type { PracticeAttemptRecord } from "@/lib/progressUtils";
+import type { ChapterLesson } from "@/lib/schemas";
 import type { QuotaStatus } from "@/lib/usageLimits";
 
-type ActiveTab = "scan" | "lesson" | "practice";
+type ActiveTab = "home" | "scan" | "lesson" | "practice";
 
 const STORAGE_KEY = "cbse_lang_saved_chapters_v2";
 const STORAGE_EVENT = "cbse_lang_storage_updated";
+const PREFS_STORAGE_KEY = "lessonlens_prefs_v1";
+const PREFS_EVENT = "lessonlens_prefs_updated";
+const MAX_PAGES = 5;
+
+const DEFAULT_PREFS: LearningPrefs = {
+  subjectLanguage: "french",
+  gradeLevel: 7,
+  explanationLanguage: "hinglish",
+};
 
 function subscribeChapters(onStoreChange: () => void) {
   if (typeof window === "undefined") return () => {};
@@ -56,17 +93,74 @@ function writeChaptersToStorage(chapters: ChapterLesson[]) {
   }
 }
 
-export default function HomePage() {
-  const [activeTab, setActiveTab] = useState<ActiveTab>("scan");
-  const [subjectLanguage, setSubjectLanguage] =
-    useState<SubjectLanguage>("french");
-  const [gradeLevel, setGradeLevel] = useState<GradeLevel>(7);
-  const [explanationLanguage, setExplanationLanguage] =
-    useState<ExplanationLanguage>("hinglish");
+function parseLocalChapters(raw: string): ChapterLesson[] {
+  try {
+    const parsed = JSON.parse(raw) as ChapterLesson[];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
 
+function parseLocalAttempts(raw: string): PracticeAttemptRecord[] {
+  try {
+    const parsed = JSON.parse(raw) as PracticeAttemptRecord[];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function parsePrefs(raw: string | null): LearningPrefs {
+  try {
+    if (!raw) return DEFAULT_PREFS;
+    const parsed = JSON.parse(raw) as Partial<LearningPrefs>;
+    return {
+      subjectLanguage:
+        parsed.subjectLanguage === "german" ? "german" : "french",
+      gradeLevel:
+        parsed.gradeLevel === 6 || parsed.gradeLevel === 8
+          ? parsed.gradeLevel
+          : 7,
+      explanationLanguage:
+        parsed.explanationLanguage === "english" ? "english" : "hinglish",
+    };
+  } catch {
+    return DEFAULT_PREFS;
+  }
+}
+
+function subscribePrefs(onStoreChange: () => void) {
+  if (typeof window === "undefined") return () => {};
+  const handler = () => onStoreChange();
+  window.addEventListener("storage", handler);
+  window.addEventListener(PREFS_EVENT, handler);
+  return () => {
+    window.removeEventListener("storage", handler);
+    window.removeEventListener(PREFS_EVENT, handler);
+  };
+}
+
+function getPrefsSnapshot(): string {
+  if (typeof window === "undefined") return JSON.stringify(DEFAULT_PREFS);
+  try {
+    return localStorage.getItem(PREFS_STORAGE_KEY) || JSON.stringify(DEFAULT_PREFS);
+  } catch {
+    return JSON.stringify(DEFAULT_PREFS);
+  }
+}
+
+function getPrefsServerSnapshot(): string {
+  return JSON.stringify(DEFAULT_PREFS);
+}
+
+export default function HomePage() {
+  const router = useRouter();
+  const [activeTab, setActiveTab] = useState<ActiveTab>("home");
   const [selectedImages, setSelectedImages] = useState<CompressedImageResult[]>(
     []
   );
+  const [isProcessingImages, setIsProcessingImages] = useState(false);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [modeBanner, setModeBanner] = useState<string | null>(null);
@@ -80,22 +174,55 @@ export default function HomePage() {
   const [quota, setQuota] = useState<QuotaStatus | null>(null);
   const [cloudChapters, setCloudChapters] = useState<ChapterLesson[]>([]);
 
-  const langConfig = LANGUAGE_CONFIG[subjectLanguage];
+  const openedFromQuery = useRef(false);
+
+  const rawPrefs = useSyncExternalStore(
+    subscribePrefs,
+    getPrefsSnapshot,
+    getPrefsServerSnapshot
+  );
+  const prefs = useMemo(() => parsePrefs(rawPrefs), [rawPrefs]);
+  const langConfig = LANGUAGE_CONFIG[prefs.subjectLanguage];
+
+  const handlePrefsChange = (patch: Partial<LearningPrefs>) => {
+    const next = { ...prefs, ...patch };
+    try {
+      localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(next));
+      window.dispatchEvent(new Event(PREFS_EVENT));
+    } catch {
+      // Ignore storage quota errors
+    }
+  };
 
   const rawLocalChapters = useSyncExternalStore(
     subscribeChapters,
     getChaptersSnapshot,
     getChaptersServerSnapshot
   );
+  const localChapters = useMemo(
+    () => parseLocalChapters(rawLocalChapters),
+    [rawLocalChapters]
+  );
 
-  const localChapters = useMemo(() => {
-    try {
-      const parsed = JSON.parse(rawLocalChapters) as ChapterLesson[];
-      return Array.isArray(parsed) ? parsed : [];
-    } catch {
-      return [];
-    }
-  }, [rawLocalChapters]);
+  const rawLocalAttempts = useSyncExternalStore(
+    subscribeLocalAttempts,
+    getLocalAttemptsSnapshot,
+    getLocalAttemptsServerSnapshot
+  );
+  const localAttempts = useMemo(
+    () => parseLocalAttempts(rawLocalAttempts),
+    [rawLocalAttempts]
+  );
+
+  const rawProgress = useSyncExternalStore(
+    subscribeLessonProgress,
+    getLessonProgressSnapshot,
+    getLessonProgressServerSnapshot
+  );
+  const progressMap = useMemo(
+    () => parseLessonProgress(rawProgress),
+    [rawProgress]
+  );
 
   const loadCloudState = async () => {
     try {
@@ -161,6 +288,53 @@ export default function HomePage() {
     return savedChapters[0];
   }, [savedChapters, selectedChapterId]);
 
+  // Open a saved lesson from a dashboard link like /?open=<chapterId>
+  useEffect(() => {
+    if (openedFromQuery.current || savedChapters.length === 0) return;
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const openId = params.get("open");
+      if (!openId) return;
+      const found = savedChapters.find((chapter) => chapter.id === openId);
+      if (!found) return;
+      openedFromQuery.current = true;
+      const timer = window.setTimeout(() => {
+        setSelectedChapterId(found.id);
+        markChapterOpened(found.id);
+        setActiveTab("lesson");
+        window.history.replaceState({}, "", window.location.pathname);
+        window.scrollTo({ top: 0, behavior: "smooth" });
+      }, 0);
+      return () => window.clearTimeout(timer);
+    } catch {
+      // Ignore malformed URLs
+    }
+  }, [savedChapters]);
+
+  const scrollToTop = () => {
+    if (typeof window !== "undefined") {
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    }
+  };
+
+  const goToTab = (tab: ActiveTab) => {
+    if ((tab === "lesson" || tab === "practice") && !activeLesson) return;
+    setActiveTab(tab);
+    scrollToTop();
+  };
+
+  const openChapter = (chapterId: string) => {
+    setSelectedChapterId(chapterId);
+    markChapterOpened(chapterId);
+    setActiveTab("lesson");
+    scrollToTop();
+  };
+
+  const startLearning = () => {
+    setActiveTab("scan");
+    scrollToTop();
+  };
+
   const persistChapterLocally = (lesson: ChapterLesson) => {
     const filtered = localChapters.filter((item) => item.id !== lesson.id);
     const next = [lesson, ...filtered].slice(0, 15);
@@ -168,20 +342,83 @@ export default function HomePage() {
     setSelectedChapterId(lesson.id);
   };
 
-  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(e.target.files || []).slice(0, 5);
-    if (files.length === 0) return;
-
+  const handleAddFiles = async (files: File[]) => {
     setErrorMsg(null);
-    try {
-      const compressedList = await Promise.all(
-        files.map((file) => compressImageFile(file, 1400, 0.8))
+    const imageFiles = files.filter((file) =>
+      file.type.startsWith("image/")
+    );
+    if (imageFiles.length === 0) {
+      setErrorMsg(
+        "Please choose image files (JPG, PNG or HEIC) from your textbook."
       );
-      setSelectedImages((prev) => [...prev, ...compressedList].slice(0, 5));
+      return;
+    }
+
+    const remaining = MAX_PAGES - selectedImages.length;
+    if (remaining <= 0) {
+      setErrorMsg(
+        `You can add up to ${MAX_PAGES} pages for one lesson. Remove a page first to add another.`
+      );
+      return;
+    }
+
+    const accepted = imageFiles.slice(0, remaining);
+    const skipped = imageFiles.length - accepted.length;
+    setIsProcessingImages(true);
+    try {
+      const settled = await Promise.allSettled(
+        accepted.map((file) => compressImageFile(file, 1400, 0.8))
+      );
+      const compressedList = settled
+        .filter(
+          (result): result is PromiseFulfilledResult<CompressedImageResult> =>
+            result.status === "fulfilled"
+        )
+        .map((result) => result.value);
+      const failedCount = settled.length - compressedList.length;
+
+      if (compressedList.length > 0) {
+        setSelectedImages((prev) =>
+          [...prev, ...compressedList].slice(0, MAX_PAGES)
+        );
+      }
+
+      if (failedCount > 0) {
+        setErrorMsg(
+          `${failedCount} image${failedCount > 1 ? "s were" : " was"} not in a supported format and could not be added. Please use JPG or PNG photos.`
+        );
+      } else if (skipped > 0) {
+        setErrorMsg(
+          `You can add up to ${MAX_PAGES} pages. Added the first ${accepted.length} page${accepted.length > 1 ? "s" : ""}.`
+        );
+      }
     } catch (err) {
       setErrorMsg(
-        err instanceof Error ? err.message : "Could not process selected images."
+        err instanceof Error
+          ? err.message
+          : "Could not process the selected images."
       );
+    } finally {
+      setIsProcessingImages(false);
+    }
+  };
+
+  const handleReplaceImage = async (index: number, file: File) => {
+    setErrorMsg(null);
+    setIsProcessingImages(true);
+    try {
+      const compressed = await compressImageFile(file, 1400, 0.8);
+      setSelectedImages((prev) =>
+        prev.map((item, idx) => (idx === index ? compressed : item))
+      );
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : "Could not replace this page image."
+      );
+    } finally {
+      setIsProcessingImages(false);
     }
   };
 
@@ -189,10 +426,14 @@ export default function HomePage() {
     setSelectedImages((prev) => prev.filter((_, idx) => idx !== index));
   };
 
+  const clearImages = () => {
+    setSelectedImages([]);
+  };
+
   const handleAnalyze = async (useDemo: boolean) => {
     if (!useDemo && selectedImages.length === 0) {
       setErrorMsg(
-        `Please upload 1–5 photos of your ${langConfig.label} textbook chapter first, or click '${langConfig.sampleButtonLabel}'.`
+        `Please add at least one photo of your ${langConfig.label} textbook page, or try the free sample chapter.`
       );
       return;
     }
@@ -212,9 +453,9 @@ export default function HomePage() {
                 mimeType: img.mimeType,
                 base64: img.base64,
               })),
-          subjectLanguage,
-          gradeLevel,
-          explanationLanguage,
+          subjectLanguage: prefs.subjectLanguage,
+          gradeLevel: prefs.gradeLevel,
+          explanationLanguage: prefs.explanationLanguage,
           useDemo,
         }),
       });
@@ -238,19 +479,31 @@ export default function HomePage() {
           ...prev.filter((c) => c.id !== lesson.id),
         ]);
         setSelectedChapterId(lesson.id);
+        updateLessonProgress(lesson.id, {
+          currentStep: 0,
+          lastOpenedAt: new Date().toISOString(),
+          completed: false,
+        });
       } else {
         persistChapterLocally(lesson);
+        updateLessonProgress(lesson.id, {
+          currentStep: 0,
+          lastOpenedAt: new Date().toISOString(),
+          completed: false,
+        });
       }
 
+      setSelectedImages([]);
       setActiveTab("lesson");
+      scrollToTop();
 
       if (data.mode === "demo_fallback_no_api_key") {
         setModeBanner(
-          `No GEMINI_API_KEY found in .env.local — loaded the sample Class 7 ${langConfig.label} chapter.`
+          `No GEMINI_API_KEY is set, so the sample Class 7 ${langConfig.label} chapter was loaded. Add the key to scan your own textbook.`
         );
       } else if (data.mode === "demo") {
         setModeBanner(
-          `Loaded sample CBSE Class 7 ${langConfig.label} chapter.`
+          `Loaded the sample Class 7 ${langConfig.label} chapter.`
         );
       }
     } catch (err) {
@@ -263,356 +516,265 @@ export default function HomePage() {
   };
 
   const deleteSavedChapter = async (ch: ChapterLesson) => {
-    if (cloudEnabled && userEmail && !ch.isDemo) {
-      await fetch(`/api/chapters?id=${encodeURIComponent(ch.id)}`, {
-        method: "DELETE",
-      });
-      setCloudChapters((prev) => prev.filter((item) => item.id !== ch.id));
-    }
+    setErrorMsg(null);
+    try {
+      if (cloudEnabled && userEmail && !ch.isDemo) {
+        const res = await fetch(`/api/chapters?id=${encodeURIComponent(ch.id)}`, {
+          method: "DELETE",
+        });
+        if (res.ok) {
+          setCloudChapters((prev) => prev.filter((item) => item.id !== ch.id));
+        }
+      }
 
-    const nextLocal = localChapters.filter((item) => item.id !== ch.id);
-    writeChaptersToStorage(nextLocal);
-    if (selectedChapterId === ch.id) {
-      setSelectedChapterId(null);
+      const nextLocal = parseLocalChapters(getChaptersSnapshot()).filter(
+        (item) => item.id !== ch.id
+      );
+      writeChaptersToStorage(nextLocal);
+      clearChapterProgress(ch.id);
+      if (selectedChapterId === ch.id) {
+        setSelectedChapterId(null);
+      }
+      if (activeLesson?.id === ch.id && activeTab !== "home") {
+        setActiveTab("home");
+      }
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : "Could not delete this lesson."
+      );
     }
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 pb-16">
+    <div className="min-h-screen bg-[#fbfaff] pb-10">
       {/* Top Navbar */}
-      <header className="border-b border-slate-200 bg-white">
-        <div className="mx-auto flex max-w-4xl flex-col gap-3 px-4 py-4 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <div className="flex items-center gap-2">
-              <span className="rounded-lg bg-indigo-600 px-2 py-0.5 text-xs font-extrabold text-white">
-                {APP_CONFIG.badge}
-              </span>
-              <h1 className="text-lg font-extrabold tracking-tight text-slate-900">
+      <header className="sticky top-0 z-30 border-b border-slate-200/70 bg-white/85 backdrop-blur-md">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
+          <button
+            type="button"
+            onClick={() => goToTab("home")}
+            className="flex items-center gap-2.5 text-left"
+            aria-label="LessonLens home"
+          >
+            <span className="flex h-9 w-9 items-center justify-center rounded-2xl bg-gradient-to-br from-indigo-600 to-violet-500 text-white shadow-md shadow-indigo-200">
+              <IconGraduation className="h-5 w-5" />
+            </span>
+            <span>
+              <span className="block text-base leading-tight font-extrabold tracking-tight text-slate-900">
                 {APP_CONFIG.name}
-              </h1>
+              </span>
+              <span className="hidden text-[10px] font-semibold tracking-wide text-slate-500 uppercase sm:block">
+                {APP_CONFIG.badge} · French &amp; German
+              </span>
+            </span>
+          </button>
+
+          {activeTab === "home" ? (
+            <nav className="flex flex-wrap items-center gap-2">
+              <a
+                href="#how-it-works"
+                className="hidden rounded-xl px-3 py-2 text-sm font-semibold text-slate-600 hover:text-indigo-700 md:inline-block"
+              >
+                How it works
+              </a>
               <Link
                 href="/progress"
-                className="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700 hover:bg-emerald-100"
+                className="rounded-xl px-3 py-2 text-sm font-semibold text-slate-600 hover:text-indigo-700"
               >
-                Progress
+                Dashboard
               </Link>
               {APP_CONFIG.paymentsEnabled && (
                 <Link
                   href="/pricing"
-                  className="rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-0.5 text-[11px] font-bold text-indigo-700 hover:bg-indigo-100"
+                  className="hidden rounded-xl px-3 py-2 text-sm font-semibold text-slate-600 hover:text-indigo-700 sm:inline-block"
                 >
                   Exam Passes
                 </Link>
               )}
-            </div>
-            <p className="text-xs text-slate-500">{APP_CONFIG.tagline}</p>
-          </div>
-
-          <nav className="flex gap-1.5 rounded-xl bg-slate-100 p-1">
-            <button
-              type="button"
-              onClick={() => setActiveTab("scan")}
-              className={`rounded-lg px-3 py-1.5 text-xs font-bold transition ${
-                activeTab === "scan"
-                  ? "bg-white text-indigo-700 shadow-xs"
-                  : "text-slate-600 hover:text-slate-900"
-              }`}
-            >
-              1. Scan Book
-            </button>
-            <button
-              type="button"
-              disabled={!activeLesson}
-              onClick={() => setActiveTab("lesson")}
-              className={`rounded-lg px-3 py-1.5 text-xs font-bold transition disabled:opacity-40 ${
-                activeTab === "lesson"
-                  ? "bg-white text-indigo-700 shadow-xs"
-                  : "text-slate-600 hover:text-slate-900"
-              }`}
-            >
-              2. Lesson &amp; Audio
-            </button>
-            <button
-              type="button"
-              disabled={!activeLesson}
-              onClick={() => setActiveTab("practice")}
-              className={`rounded-lg px-3 py-1.5 text-xs font-bold transition disabled:opacity-40 ${
-                activeTab === "practice"
-                  ? "bg-white text-indigo-700 shadow-xs"
-                  : "text-slate-600 hover:text-slate-900"
-              }`}
-            >
-              3. Exam Prep
-            </button>
-          </nav>
+              <button
+                type="button"
+                onClick={startLearning}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-extrabold text-white shadow-sm shadow-indigo-200 transition hover:bg-indigo-700"
+              >
+                <IconCamera className="h-4 w-4" />
+                Start Learning
+              </button>
+            </nav>
+          ) : (
+            <nav className="flex flex-wrap items-center justify-end gap-2">
+              <div className="flex items-center gap-1 rounded-2xl bg-slate-100 p-1">
+                <button
+                  type="button"
+                  onClick={() => goToTab("scan")}
+                  className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-extrabold transition ${
+                    activeTab === "scan"
+                      ? "bg-white text-indigo-700 shadow-sm"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  <IconCamera className="h-3.5 w-3.5" />
+                  Scan
+                </button>
+                <button
+                  type="button"
+                  disabled={!activeLesson}
+                  onClick={() => goToTab("lesson")}
+                  className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-extrabold transition disabled:opacity-40 ${
+                    activeTab === "lesson"
+                      ? "bg-white text-indigo-700 shadow-sm"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  <IconSparkles className="h-3.5 w-3.5" />
+                  Lesson
+                </button>
+                <button
+                  type="button"
+                  disabled={!activeLesson}
+                  onClick={() => goToTab("practice")}
+                  className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-extrabold transition disabled:opacity-40 ${
+                    activeTab === "practice"
+                      ? "bg-white text-indigo-700 shadow-sm"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  <IconPen className="h-3.5 w-3.5" />
+                  Practice
+                </button>
+              </div>
+              <Link
+                href="/progress"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-600 hover:bg-slate-50 hover:text-indigo-700"
+              >
+                <IconChart className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Dashboard</span>
+              </Link>
+            </nav>
+          )}
         </div>
       </header>
 
-      <main className="mx-auto max-w-4xl px-4 pt-6">
-        <AuthBar
-          cloudEnabled={cloudEnabled}
-          userEmail={userEmail}
-          quota={quota}
-          onSignedOut={() => {
-            setUserEmail(null);
-            setQuota(null);
-            setCloudChapters([]);
-          }}
-        />
-
-        {modeBanner && (
-          <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs font-medium text-amber-900">
-            {modeBanner}
+      {activeTab === "home" ? (
+        <>
+          {modeBanner && (
+            <div className="mx-auto max-w-6xl px-4 pt-4 sm:px-6">
+              <div className="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs font-medium text-amber-900">
+                {modeBanner}
+              </div>
+            </div>
+          )}
+          <LandingHome
+            prefs={prefs}
+            onPrefsChange={handlePrefsChange}
+            chapters={savedChapters}
+            attempts={localAttempts}
+            progressMap={progressMap}
+            onStartLearning={startLearning}
+            onOpenChapter={openChapter}
+            onOpenProgress={() => {
+              router.push("/progress");
+            }}
+            onDeleteChapter={deleteSavedChapter}
+          />
+        </>
+      ) : (
+        <main className="mx-auto max-w-5xl px-4 pt-5 sm:px-6">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => goToTab("home")}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-600 hover:bg-slate-50"
+            >
+              <IconArrowLeft className="h-3.5 w-3.5" />
+              Back to home
+            </button>
+            {activeTab !== "scan" && activeLesson && (
+              <span className="text-xs font-semibold text-slate-500">
+                {activeLesson.chapterTitle}
+              </span>
+            )}
           </div>
-        )}
 
-        {activeTab === "scan" && (
-          <div className="space-y-6">
-            {/* Scan Card */}
-            <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs sm:p-6">
-              <h2 className="text-lg font-bold text-slate-900">
-                Upload Your School Textbook Chapter
-              </h2>
-              <p className="mt-1 text-xs text-slate-600">
-                Works with <em>{langConfig.sampleBooksHint}</em> &amp; workbook.
-              </p>
+          <AuthBar
+            cloudEnabled={cloudEnabled}
+            userEmail={userEmail}
+            quota={quota}
+            onSignedOut={() => {
+              setUserEmail(null);
+              setQuota(null);
+              setCloudChapters([]);
+            }}
+          />
 
-              {/* Language, Class & Explanation Selectors */}
-              <div className="mt-5 grid gap-4 sm:grid-cols-3">
-                <div>
-                  <label className="block text-xs font-bold uppercase tracking-wide text-slate-600">
-                    Language Subject
-                  </label>
-                  <div className="mt-2 grid grid-cols-2 gap-2">
-                    {(["french", "german"] as SubjectLanguage[]).map((lang) => (
-                      <button
-                        key={lang}
-                        type="button"
-                        onClick={() => setSubjectLanguage(lang)}
-                        className={`rounded-xl border py-2.5 text-xs font-bold transition ${
-                          subjectLanguage === lang
-                            ? "border-indigo-600 bg-indigo-50 text-indigo-700"
-                            : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
-                        }`}
-                      >
-                        {LANGUAGE_CONFIG[lang].label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
+          {activeTab !== "scan" && modeBanner && (
+            <div className="mb-4 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-medium text-amber-900">
+              {modeBanner}
+            </div>
+          )}
 
-                <div>
-                  <label className="block text-xs font-bold uppercase tracking-wide text-slate-600">
-                    Your Class
-                  </label>
-                  <div className="mt-2 grid grid-cols-3 gap-2">
-                    {([6, 7, 8] as GradeLevel[]).map((g) => (
-                      <button
-                        key={g}
-                        type="button"
-                        onClick={() => setGradeLevel(g)}
-                        className={`rounded-xl border py-2.5 text-xs font-bold transition ${
-                          gradeLevel === g
-                            ? "border-indigo-600 bg-indigo-50 text-indigo-700"
-                            : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
-                        }`}
-                      >
-                        Class {g}
-                      </button>
-                    ))}
-                  </div>
-                </div>
+          {activeTab === "scan" && (
+            <ScanPanel
+              prefs={prefs}
+              onPrefsChange={handlePrefsChange}
+              selectedImages={selectedImages}
+              isProcessing={isProcessingImages}
+              isAnalyzing={isAnalyzing}
+              errorMsg={errorMsg}
+              modeBanner={modeBanner}
+              onAddFiles={handleAddFiles}
+              onReplaceImage={handleReplaceImage}
+              onRemoveImage={removeImage}
+              onClearImages={clearImages}
+              onAnalyze={handleAnalyze}
+            />
+          )}
 
-                <div>
-                  <label className="block text-xs font-bold uppercase tracking-wide text-slate-600">
-                    Explain In
-                  </label>
-                  <div className="mt-2 grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setExplanationLanguage("hinglish")}
-                      className={`rounded-xl border py-2.5 text-xs font-bold transition ${
-                        explanationLanguage === "hinglish"
-                          ? "border-emerald-600 bg-emerald-50 text-emerald-800"
-                          : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
-                      }`}
-                    >
-                      Hinglish
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setExplanationLanguage("english")}
-                      className={`rounded-xl border py-2.5 text-xs font-bold transition ${
-                        explanationLanguage === "english"
-                          ? "border-emerald-600 bg-emerald-50 text-emerald-800"
-                          : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
-                      }`}
-                    >
-                      English
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              {/* Photo Drop / Camera Input */}
-              <div className="mt-5">
-                <label className="flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed border-indigo-200 bg-indigo-50/40 px-4 py-7 text-center transition hover:border-indigo-400 hover:bg-indigo-50/70">
-                  <span className="text-sm font-bold text-indigo-800">
-                    Tap to Snap or Upload {langConfig.label} Chapter Pages (1–5
-                    photos)
-                  </span>
-                  <span className="mt-1 text-xs text-slate-600">
-                    Tip: Keep pages flat in bright light. Include dialogue +
-                    grammar box + culture box.
-                  </span>
-                  <input
-                    type="file"
-                    accept="image/*"
-                    multiple
-                    onChange={handleFileUpload}
-                    className="hidden"
-                  />
-                </label>
-              </div>
-
-              {/* Image Previews */}
-              {selectedImages.length > 0 && (
-                <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-5">
-                  {selectedImages.map((img, idx) => (
-                    <div
-                      key={idx}
-                      className="relative overflow-hidden rounded-xl border border-slate-200 bg-slate-100"
-                    >
-                      {/* eslint-disable-next-line @next/next/no-img-element */}
-                      <img
-                        src={img.previewUrl}
-                        alt={`Page ${idx + 1}`}
-                        className="h-28 w-full object-cover"
-                      />
-                      <div className="flex items-center justify-between bg-white px-2 py-1 text-[10px] text-slate-600">
-                        <span>
-                          {img.compressedKb}KB (was {img.originalKb}KB)
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => removeImage(idx)}
-                          className="font-bold text-rose-600"
-                        >
-                          ✕
-                        </button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              {errorMsg && (
-                <p className="mt-4 rounded-xl bg-rose-50 p-3 text-xs font-medium text-rose-800">
-                  {errorMsg}
+          {activeTab === "lesson" &&
+            (activeLesson ? (
+              <LessonReader
+                key={activeLesson.id}
+                lesson={activeLesson}
+                onGoToPractice={() => goToTab("practice")}
+                onBackToHome={() => goToTab("home")}
+              />
+            ) : (
+              <div className="rounded-3xl border border-dashed border-slate-200 bg-white p-8 text-center">
+                <p className="text-sm text-slate-600">
+                  Scan a textbook page to start a lesson.
                 </p>
-              )}
-
-              {/* Action Buttons */}
-              <div className="mt-5 flex flex-col gap-3 sm:flex-row">
                 <button
                   type="button"
-                  disabled={isAnalyzing}
-                  onClick={() => handleAnalyze(false)}
-                  className="flex-1 rounded-xl bg-indigo-600 px-5 py-3 text-sm font-bold text-white shadow-sm transition hover:bg-indigo-700 disabled:opacity-50"
+                  onClick={() => goToTab("scan")}
+                  className="mt-3 rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-indigo-700"
                 >
-                  {isAnalyzing
-                    ? `Reading ${langConfig.label} Chapter & Building Lesson...`
-                    : `Teach Me This ${langConfig.label} Chapter`}
+                  Scan a page
                 </button>
+              </div>
+            ))}
 
+          {activeTab === "practice" &&
+            (activeLesson ? (
+              <PracticeMode
+                key={activeLesson.id}
+                lesson={activeLesson}
+                onQuotaUpdate={(nextQuota) => setQuota(nextQuota)}
+              />
+            ) : (
+              <div className="rounded-3xl border border-dashed border-slate-200 bg-white p-8 text-center">
+                <p className="text-sm text-slate-600">
+                  Open a lesson before you start practice.
+                </p>
                 <button
                   type="button"
-                  disabled={isAnalyzing}
-                  onClick={() => handleAnalyze(true)}
-                  className="rounded-xl border border-slate-300 bg-white px-4 py-3 text-xs font-bold text-slate-800 transition hover:bg-slate-50 disabled:opacity-50"
+                  onClick={() => goToTab("scan")}
+                  className="mt-3 rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-indigo-700"
                 >
-                  {langConfig.sampleButtonLabel}
+                  Scan a page
                 </button>
               </div>
-            </section>
-
-            {/* Saved Chapters Library (Flow 4) */}
-            <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
-              <div className="flex items-center justify-between">
-                <h3 className="text-base font-bold text-slate-900">
-                  My Saved Chapters (Exam Revision Library)
-                </h3>
-                <span className="text-xs text-slate-500">
-                  {savedChapters.length}{" "}
-                  {cloudEnabled && userEmail ? "synced" : "saved locally"}
-                </span>
-              </div>
-
-              {savedChapters.length === 0 ? (
-                <p className="mt-2 text-xs text-slate-500">
-                  No chapters saved yet. Scan a French or German chapter or load
-                  a sample chapter above to save it for exam revision.
-                </p>
-              ) : (
-                <div className="mt-3 space-y-2">
-                  {savedChapters.map((ch) => (
-                    <div
-                      key={ch.id}
-                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5"
-                    >
-                      <div>
-                        <p className="text-sm font-bold text-slate-900">
-                          {ch.chapterTitle}
-                        </p>
-                        <p className="text-xs text-slate-500">
-                          {LANGUAGE_CONFIG[ch.subjectLanguage || "french"].label}{" "}
-                          • Class {ch.gradeLevel} •{" "}
-                          {ch.explanationLanguage === "hinglish"
-                            ? "Hinglish"
-                            : "English"}
-                        </p>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSelectedChapterId(ch.id);
-                            setActiveTab("lesson");
-                          }}
-                          className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-indigo-700"
-                        >
-                          Open
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => deleteSavedChapter(ch)}
-                          className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-600 hover:text-rose-600"
-                        >
-                          Delete
-                        </button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </section>
-          </div>
-        )}
-
-        {activeTab === "lesson" && activeLesson && (
-          <LessonReader
-            lesson={activeLesson}
-            onGoToPractice={() => setActiveTab("practice")}
-          />
-        )}
-
-        {activeTab === "practice" && activeLesson && (
-          <ExamPracticePanel
-            lesson={activeLesson}
-            onQuotaUpdate={(nextQuota) => setQuota(nextQuota)}
-          />
-        )}
-      </main>
+            ))}
+        </main>
+      )}
     </div>
   );
 }

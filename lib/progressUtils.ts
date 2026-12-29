@@ -6,7 +6,7 @@ export interface PracticeAttemptRecord {
   chapterTitle: string;
   subjectLanguage: SubjectLanguage;
   gradeLevel: number;
-  mode: "typed" | "notebook_photo" | "demo";
+  mode: "typed" | "notebook_photo" | "demo" | "quick_practice";
   score: number;
   maxScore: number;
   overallVerdict: string;
