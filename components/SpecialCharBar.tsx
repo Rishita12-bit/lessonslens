@@ -14,8 +14,8 @@ export function SpecialCharBar({
   onInsert,
 }: SpecialCharBarProps) {
   return (
-    <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-indigo-100 bg-indigo-50/70 p-2">
-      <span className="mr-1 text-xs font-medium text-indigo-800">
+    <div className="flex flex-wrap items-center gap-1.5 rounded-2xl border border-indigo-100 bg-white/90 p-2 shadow-sm">
+      <span className="mr-1 text-xs font-bold text-indigo-800">
         {label}:
       </span>
       {chars.map((char) => (

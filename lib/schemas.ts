@@ -59,13 +59,24 @@ export interface GrammarTopic {
   }>;
 }
 
+export type PracticeQuestionType =
+  | "true_false"
+  | "short_answer"
+  | "vocabulary"
+  | "fill_blank"
+  | "mcq";
+
 export interface PracticeQuestion {
   id: string;
-  type?: "true_false" | "short_answer" | "vocabulary";
+  type?: PracticeQuestionType;
   instruction?: string;
   prompt: string;
   hint: string;
   modelAnswer: string;
+  /** Optional fields for multiple-choice questions. Older saved lessons may omit them. */
+  options?: string[];
+  correctOptionIndex?: number;
+  explanation?: string;
 }
 
 export interface ChapterLesson {
@@ -296,6 +307,9 @@ export const LESSON_JSON_SCHEMA = {
                   prompt: { type: "STRING" },
                   hint: { type: "STRING" },
                   modelAnswer: { type: "STRING" },
+                  options: { type: "ARRAY", items: { type: "STRING" } },
+                  correctOptionIndex: { type: "NUMBER" },
+                  explanation: { type: "STRING" },
                 },
                 required: ["id", "type", "prompt", "hint", "modelAnswer"],
               },
@@ -319,10 +333,14 @@ export const LESSON_JSON_SCHEMA = {
             type: "OBJECT",
             properties: {
               id: { type: "STRING" },
+              type: { type: "STRING" },
               instruction: { type: "STRING" },
               prompt: { type: "STRING" },
               hint: { type: "STRING" },
               modelAnswer: { type: "STRING" },
+              options: { type: "ARRAY", items: { type: "STRING" } },
+              correctOptionIndex: { type: "NUMBER" },
+              explanation: { type: "STRING" },
             },
             required: ["id", "instruction", "prompt", "hint", "modelAnswer"],
           },
@@ -333,9 +351,13 @@ export const LESSON_JSON_SCHEMA = {
             type: "OBJECT",
             properties: {
               id: { type: "STRING" },
+              type: { type: "STRING" },
               prompt: { type: "STRING" },
               hint: { type: "STRING" },
               modelAnswer: { type: "STRING" },
+              options: { type: "ARRAY", items: { type: "STRING" } },
+              correctOptionIndex: { type: "NUMBER" },
+              explanation: { type: "STRING" },
             },
             required: ["id", "prompt", "hint", "modelAnswer"],
           },

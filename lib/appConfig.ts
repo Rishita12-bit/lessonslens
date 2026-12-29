@@ -1,8 +1,9 @@
 export const APP_CONFIG = {
   name: "LessonLens",
   badge: "CBSE 6–8",
-  tagline:
-    "Snap any private French or German textbook chapter → Line-by-line + Audio + Section A–D Exam Prep",
+  tagline: "Scan your textbook. Understand your lesson. Learn smarter.",
+  description:
+    "LessonLens is an AI-powered personal language teacher for CBSE Class 6–8 students learning French and German. Scan your textbook, understand each concept step by step, listen to pronunciation, and practise with instant feedback.",
   supportEmail: "support@lessonlens.in",
   paymentsEnabled: false,
   freeLimits: {

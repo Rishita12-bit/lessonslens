@@ -26,19 +26,13 @@ export function AuthBar({
 
   if (!cloudEnabled) {
     return (
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs text-slate-600 shadow-xs">
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-white px-4 py-3 text-xs text-slate-600 shadow-sm">
         <span>
-          <strong className="text-slate-800">Local Mode Active</strong> —
-          Chapters save in this browser. Add{" "}
-          <code className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[11px]">
-            NEXT_PUBLIC_SUPABASE_URL
-          </code>{" "}
-          &amp;{" "}
-          <code className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[11px]">
-            NEXT_PUBLIC_SUPABASE_ANON_KEY
-          </code>{" "}
-          in <code className="font-mono text-[11px]">.env.local</code> to enable
-          Sign-In &amp; Cloud Sync.
+          <strong className="text-slate-800">Local mode active</strong> — your
+          lessons and progress save in this browser.
+        </span>
+        <span className="text-[11px] text-slate-400">
+          Cloud sign-in is not configured.
         </span>
       </div>
     );
@@ -93,7 +87,7 @@ export function AuthBar({
 
   if (userEmail) {
     return (
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-100 bg-white px-4 py-2.5 text-xs shadow-xs">
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-indigo-100 bg-white px-4 py-3 text-xs shadow-sm">
         <div className="flex flex-wrap items-center gap-2">
           <span className="font-bold text-slate-800">{userEmail}</span>
           {quota && (
@@ -138,18 +132,18 @@ export function AuthBar({
   }
 
   return (
-    <div className="mb-4 rounded-xl border border-indigo-200 bg-indigo-50/50 px-4 py-3 text-xs">
+    <div className="mb-4 rounded-2xl border border-indigo-100 bg-gradient-to-r from-indigo-50/80 to-violet-50/70 px-4 py-3 text-xs">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="font-medium text-slate-800">
           Sign in to scan your own textbook pages, save chapters to the cloud,
-          and unlock live AI checking.
+          and use live AI checking.
         </p>
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             disabled={busy}
             onClick={handleGoogleSignIn}
-            className="rounded-lg bg-indigo-600 px-3 py-1.5 font-bold text-white hover:bg-indigo-700 disabled:opacity-50"
+            className="rounded-xl bg-indigo-600 px-3 py-1.5 font-bold text-white hover:bg-indigo-700 disabled:opacity-50"
           >
             Sign in with Google
           </button>
@@ -157,7 +151,7 @@ export function AuthBar({
             type="button"
             disabled={busy}
             onClick={() => setShowEmailForm((prev) => !prev)}
-            className="rounded-lg border border-indigo-200 bg-white px-3 py-1.5 font-bold text-indigo-700 hover:bg-indigo-50"
+            className="rounded-xl border border-indigo-200 bg-white px-3 py-1.5 font-bold text-indigo-700 hover:bg-indigo-50"
           >
             Email Link
           </button>
@@ -175,12 +169,12 @@ export function AuthBar({
             value={emailInput}
             onChange={(e) => setEmailInput(e.target.value)}
             placeholder="parent@example.com"
-            className="flex-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none"
+            className="flex-1 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none"
           />
           <button
             type="submit"
             disabled={busy}
-            className="rounded-lg bg-slate-900 px-3 py-1.5 font-bold text-white hover:bg-slate-800 disabled:opacity-50"
+            className="rounded-xl bg-slate-900 px-3 py-2 font-bold text-white hover:bg-slate-800 disabled:opacity-50"
           >
             {busy ? "Sending..." : "Send Login Link"}
           </button>

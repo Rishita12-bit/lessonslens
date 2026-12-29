@@ -2,6 +2,36 @@ import { extractErrorTags, PracticeAttemptRecord } from "./progressUtils";
 import { ChapterLesson, NotebookGradeResult } from "./schemas";
 
 const ATTEMPTS_STORAGE_KEY = "cbse_lang_attempts_v1";
+const ATTEMPTS_EVENT = "lessonlens_attempts_updated";
+
+function notifyAttemptsUpdated() {
+  if (typeof window === "undefined") return;
+  window.dispatchEvent(new Event(ATTEMPTS_EVENT));
+}
+
+export function subscribeLocalAttempts(onStoreChange: () => void) {
+  if (typeof window === "undefined") return () => {};
+  const handler = () => onStoreChange();
+  window.addEventListener("storage", handler);
+  window.addEventListener(ATTEMPTS_EVENT, handler);
+  return () => {
+    window.removeEventListener("storage", handler);
+    window.removeEventListener(ATTEMPTS_EVENT, handler);
+  };
+}
+
+export function getLocalAttemptsSnapshot(): string {
+  if (typeof window === "undefined") return "[]";
+  try {
+    return localStorage.getItem(ATTEMPTS_STORAGE_KEY) || "[]";
+  } catch {
+    return "[]";
+  }
+}
+
+export function getLocalAttemptsServerSnapshot(): string {
+  return "[]";
+}
 
 export function readLocalAttempts(): PracticeAttemptRecord[] {
   if (typeof window === "undefined") return [];
@@ -12,6 +42,18 @@ export function readLocalAttempts(): PracticeAttemptRecord[] {
     return Array.isArray(parsed) ? parsed : [];
   } catch {
     return [];
+  }
+}
+
+export function saveLocalAttemptRecord(record: PracticeAttemptRecord) {
+  if (typeof window === "undefined") return;
+  try {
+    const existing = readLocalAttempts();
+    const next = [record, ...existing].slice(0, 40);
+    localStorage.setItem(ATTEMPTS_STORAGE_KEY, JSON.stringify(next));
+    notifyAttemptsUpdated();
+  } catch {
+    // Ignore storage quota errors
   }
 }
 
@@ -37,19 +79,14 @@ export function saveLocalAttempt(params: {
     createdAt: new Date().toISOString(),
   };
 
-  try {
-    const existing = readLocalAttempts();
-    const next = [record, ...existing].slice(0, 30);
-    localStorage.setItem(ATTEMPTS_STORAGE_KEY, JSON.stringify(next));
-  } catch {
-    // Ignore storage quota errors
-  }
+  saveLocalAttemptRecord(record);
 }
 
 export function clearLocalAttempts() {
   if (typeof window === "undefined") return;
   try {
     localStorage.removeItem(ATTEMPTS_STORAGE_KEY);
+    notifyAttemptsUpdated();
   } catch {
     // Ignore
   }
