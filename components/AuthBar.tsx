@@ -13,6 +13,22 @@ interface AuthBarProps {
   onSignedOut: () => void;
 }
 
+function getAuthErrorMessage(message: string, provider: "google" | "email"): string {
+  const lower = message.toLowerCase();
+  if (
+    lower.includes("provider is not enabled") ||
+    lower.includes("unsupported provider")
+  ) {
+    return provider === "google"
+      ? "Google sign-in is not enabled in Supabase yet. Use Email Link below, or enable Google under Authentication → Providers in Supabase."
+      : "Email sign-in is not enabled in Supabase yet. Enable Email under Authentication → Providers in Supabase.";
+  }
+  if (lower.includes("redirect") && lower.includes("not allowed")) {
+    return "This site URL is not allowed in Supabase. Add this site and /auth/callback under Authentication → URL Configuration.";
+  }
+  return message || "Sign-in failed. Please try again.";
+}
+
 export function AuthBar({
   cloudEnabled,
   userEmail,
@@ -43,14 +59,23 @@ export function AuthBar({
     if (!supabase) return;
     setBusy(true);
     setAuthNotice(null);
-    const { error } = await supabase.auth.signInWithOAuth({
-      provider: "google",
-      options: {
-        redirectTo: `${window.location.origin}/auth/callback`,
-      },
-    });
-    if (error) {
-      setAuthNotice(error.message);
+    try {
+      const { error } = await supabase.auth.signInWithOAuth({
+        provider: "google",
+        options: {
+          redirectTo: `${window.location.origin}/auth/callback`,
+        },
+      });
+      if (error) {
+        setAuthNotice(getAuthErrorMessage(error.message, "google"));
+        setBusy(false);
+      }
+    } catch (err) {
+      setAuthNotice(
+        err instanceof Error
+          ? getAuthErrorMessage(err.message, "google")
+          : "Google sign-in failed. Please try again."
+      );
       setBusy(false);
     }
   };
@@ -61,18 +86,27 @@ export function AuthBar({
     if (!supabase || !emailInput.trim()) return;
     setBusy(true);
     setAuthNotice(null);
-    const { error } = await supabase.auth.signInWithOtp({
-      email: emailInput.trim(),
-      options: {
-        emailRedirectTo: `${window.location.origin}/auth/callback`,
-      },
-    });
-    setBusy(false);
-    if (error) {
-      setAuthNotice(error.message);
-    } else {
-      setAuthNotice("Magic login link sent! Check your email inbox.");
-      setShowEmailForm(false);
+    try {
+      const { error } = await supabase.auth.signInWithOtp({
+        email: emailInput.trim(),
+        options: {
+          emailRedirectTo: `${window.location.origin}/auth/callback`,
+        },
+      });
+      if (error) {
+        setAuthNotice(getAuthErrorMessage(error.message, "email"));
+      } else {
+        setAuthNotice("Magic login link sent! Check your email inbox.");
+        setShowEmailForm(false);
+      }
+    } catch (err) {
+      setAuthNotice(
+        err instanceof Error
+          ? getAuthErrorMessage(err.message, "email")
+          : "Could not send the login link."
+      );
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -80,9 +114,14 @@ export function AuthBar({
     const supabase = createBrowserSupabaseClient();
     if (!supabase) return;
     setBusy(true);
-    await supabase.auth.signOut();
-    setBusy(false);
-    onSignedOut();
+    try {
+      await supabase.auth.signOut();
+      onSignedOut();
+    } catch {
+      setAuthNotice("Sign out failed. Please try again.");
+    } finally {
+      setBusy(false);
+    }
   };
 
   if (userEmail) {

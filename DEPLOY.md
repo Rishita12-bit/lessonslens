@@ -39,8 +39,18 @@ git push -u origin main
 3. Click **Deploy**. You will get a live HTTPS URL like `https://lessonlens.vercel.app`.
 4. **Update Supabase Redirect URLs:**
    - Go to Supabase **Authentication → URL Configuration**
-   - Set **Site URL** to `https://lessonlens.vercel.app`
-   - Add `https://lessonlens.vercel.app/auth/callback` under **Redirect URLs**
+   - Set **Site URL** to your live URL (for example `https://ai-learning-rishita1.vercel.app`)
+   - Add these under **Redirect URLs**:
+     - `https://ai-learning-rishita1.vercel.app/auth/callback`
+     - `https://ai-learning-one-alpha.vercel.app/auth/callback`
+     - `http://localhost:3000/auth/callback` (local development)
+   - Add every other Vercel production alias you use with `/auth/callback`.
+
+5. **Enable Google sign-in (optional):**
+   - In Google Cloud Console, create an OAuth 2.0 Client ID (Web application).
+   - Add `https://<your-supabase-project-ref>.supabase.co/auth/v1/callback` as an Authorized redirect URI.
+   - In Supabase **Authentication → Providers → Google**, enable Google and paste your own Client ID and Client Secret.
+   - Never commit these values. The Email provider is enough for Email Link sign-in.
 
 ---
 

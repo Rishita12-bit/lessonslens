@@ -176,6 +176,25 @@ export default function HomePage() {
 
   const openedFromQuery = useRef(false);
 
+  const authErrorParam = useSyncExternalStore(
+    () => () => {},
+    () => {
+      try {
+        return new URLSearchParams(window.location.search).get("authError");
+      } catch {
+        return null;
+      }
+    },
+    () => null
+  );
+  const [dismissedAuthError, setDismissedAuthError] = useState<string | null>(
+    null
+  );
+  const authErrorMsg =
+    authErrorParam && authErrorParam !== dismissedAuthError
+      ? authErrorParam
+      : null;
+
   const rawPrefs = useSyncExternalStore(
     subscribePrefs,
     getPrefsSnapshot,
@@ -287,6 +306,23 @@ export default function HomePage() {
     }
     return savedChapters[0];
   }, [savedChapters, selectedChapterId]);
+
+  // Remove the callback error from the URL after the user sees it
+  useEffect(() => {
+    if (!authErrorParam) return;
+    try {
+      const params = new URLSearchParams(window.location.search);
+      params.delete("authError");
+      const query = params.toString();
+      window.history.replaceState(
+        {},
+        "",
+        window.location.pathname + (query ? `?${query}` : "")
+      );
+    } catch {
+      // Ignore malformed URLs
+    }
+  }, [authErrorParam]);
 
   // Open a saved lesson from a dashboard link like /?open=<chapterId>
   useEffect(() => {
@@ -653,6 +689,21 @@ export default function HomePage() {
           )}
         </div>
       </header>
+
+      {authErrorMsg && (
+        <div className="mx-auto max-w-6xl px-4 pt-4 sm:px-6">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-medium text-amber-900">
+            <span>Sign-in error: {authErrorMsg}</span>
+            <button
+              type="button"
+              onClick={() => setDismissedAuthError(authErrorParam)}
+              className="rounded-lg border border-amber-300 bg-white px-2.5 py-1 font-semibold text-amber-900 hover:bg-amber-100"
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
 
       {activeTab === "home" ? (
         <>
