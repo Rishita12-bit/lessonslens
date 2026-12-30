@@ -313,7 +313,7 @@ export function ScanPanel({
               <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
                 {selectedImages.map((img, idx) => (
                   <div
-                    key={`${idx}-${img.previewUrl.slice(-24)}`}
+                    key={img.id}
                     className="group overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm"
                   >
                     <div className="relative">
@@ -396,12 +396,28 @@ export function ScanPanel({
           {errorMsg && (
             <div
               role="alert"
-              className="flex items-start gap-2 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-medium text-rose-800"
+              className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-medium text-rose-800"
             >
-              <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-rose-100 text-xs font-extrabold">
-                !
-              </span>
-              <span>{errorMsg}</span>
+              <div className="flex items-start gap-2">
+                <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-rose-100 text-xs font-extrabold">
+                  !
+                </span>
+                <span>{errorMsg}</span>
+              </div>
+              {selectedImages.length > 0 && !busy && (
+                <div className="mt-2 flex flex-wrap items-center gap-2 pl-7">
+                  <span className="text-xs text-rose-700">
+                    Your pages are still here.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => onAnalyze(false)}
+                    className="rounded-lg bg-rose-700 px-2.5 py-1 text-xs font-bold text-white hover:bg-rose-800"
+                  >
+                    Try again
+                  </button>
+                </div>
+              )}
             </div>
           )}
 
@@ -423,7 +439,7 @@ export function ScanPanel({
                     Building your {langConfig.label} lesson…
                   </p>
                   <p className="text-xs text-slate-600">
-                    This can take 15–30 seconds. Please keep this page open.
+                    This can take 15–60 seconds. Please keep this page open.
                   </p>
                 </div>
               </div>

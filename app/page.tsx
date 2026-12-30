@@ -26,6 +26,7 @@ import { APP_CONFIG } from "@/lib/appConfig";
 import {
   CompressedImageResult,
   compressImageFile,
+  releaseImagePreview,
 } from "@/lib/imageCompression";
 import { LANGUAGE_CONFIG } from "@/lib/languages";
 import {
@@ -175,6 +176,22 @@ export default function HomePage() {
   const [cloudChapters, setCloudChapters] = useState<ChapterLesson[]>([]);
 
   const openedFromQuery = useRef(false);
+  const isProcessingRef = useRef(false);
+  const isAnalyzingRef = useRef(false);
+  const selectedImagesRef = useRef<CompressedImageResult[]>([]);
+
+  useEffect(() => {
+    selectedImagesRef.current = selectedImages;
+  }, [selectedImages]);
+
+  // Release preview object URLs when the page unmounts.
+  useEffect(() => {
+    return () => {
+      for (const image of selectedImagesRef.current) {
+        releaseImagePreview(image);
+      }
+    };
+  }, []);
 
   const authErrorParam = useSyncExternalStore(
     () => () => {},
@@ -379,6 +396,7 @@ export default function HomePage() {
   };
 
   const handleAddFiles = async (files: File[]) => {
+    if (isProcessingRef.current || isAnalyzingRef.current) return;
     setErrorMsg(null);
     const imageFiles = files.filter((file) =>
       file.type.startsWith("image/")
@@ -400,18 +418,28 @@ export default function HomePage() {
 
     const accepted = imageFiles.slice(0, remaining);
     const skipped = imageFiles.length - accepted.length;
+    isProcessingRef.current = true;
     setIsProcessingImages(true);
+    const compressedList: CompressedImageResult[] = [];
+    let failedCount = 0;
+    let hitMemoryLimit = false;
+
     try {
-      const settled = await Promise.allSettled(
-        accepted.map((file) => compressImageFile(file, 1400, 0.8))
-      );
-      const compressedList = settled
-        .filter(
-          (result): result is PromiseFulfilledResult<CompressedImageResult> =>
-            result.status === "fulfilled"
-        )
-        .map((result) => result.value);
-      const failedCount = settled.length - compressedList.length;
+      // Compress one photo at a time so the browser never decodes many
+      // full-resolution camera photos at once.
+      for (const file of accepted) {
+        try {
+          compressedList.push(await compressImageFile(file, 1400, 0.8));
+        } catch (err) {
+          failedCount += 1;
+          if (
+            err instanceof Error &&
+            /too large for this browser|memory/i.test(err.message)
+          ) {
+            hitMemoryLimit = true;
+          }
+        }
+      }
 
       if (compressedList.length > 0) {
         setSelectedImages((prev) =>
@@ -419,7 +447,11 @@ export default function HomePage() {
         );
       }
 
-      if (failedCount > 0) {
+      if (hitMemoryLimit) {
+        setErrorMsg(
+          "Your browser ran low on memory while preparing the photos. Close other tabs, then add fewer pages at once."
+        );
+      } else if (failedCount > 0) {
         setErrorMsg(
           `${failedCount} image${failedCount > 1 ? "s were" : " was"} not in a supported format and could not be added. Please use JPG or PNG photos.`
         );
@@ -428,25 +460,24 @@ export default function HomePage() {
           `You can add up to ${MAX_PAGES} pages. Added the first ${accepted.length} page${accepted.length > 1 ? "s" : ""}.`
         );
       }
-    } catch (err) {
-      setErrorMsg(
-        err instanceof Error
-          ? err.message
-          : "Could not process the selected images."
-      );
     } finally {
+      isProcessingRef.current = false;
       setIsProcessingImages(false);
     }
   };
 
   const handleReplaceImage = async (index: number, file: File) => {
+    if (isProcessingRef.current || isAnalyzingRef.current) return;
     setErrorMsg(null);
+    const previous = selectedImages[index];
+    isProcessingRef.current = true;
     setIsProcessingImages(true);
     try {
       const compressed = await compressImageFile(file, 1400, 0.8);
       setSelectedImages((prev) =>
         prev.map((item, idx) => (idx === index ? compressed : item))
       );
+      releaseImagePreview(previous);
     } catch (err) {
       setErrorMsg(
         err instanceof Error
@@ -454,19 +485,26 @@ export default function HomePage() {
           : "Could not replace this page image."
       );
     } finally {
+      isProcessingRef.current = false;
       setIsProcessingImages(false);
     }
   };
 
   const removeImage = (index: number) => {
+    const image = selectedImages[index];
+    releaseImagePreview(image);
     setSelectedImages((prev) => prev.filter((_, idx) => idx !== index));
   };
 
   const clearImages = () => {
+    for (const image of selectedImages) {
+      releaseImagePreview(image);
+    }
     setSelectedImages([]);
   };
 
   const handleAnalyze = async (useDemo: boolean) => {
+    if (isAnalyzingRef.current) return;
     if (!useDemo && selectedImages.length === 0) {
       setErrorMsg(
         `Please add at least one photo of your ${langConfig.label} textbook page, or try the free sample chapter.`
@@ -474,34 +512,65 @@ export default function HomePage() {
       return;
     }
 
+    const imagesToSend = useDemo ? [] : [...selectedImages];
+    const totalBytes = imagesToSend.reduce(
+      (sum, image) => sum + image.blob.size,
+      0
+    );
+    if (totalBytes > 4 * 1024 * 1024) {
+      setErrorMsg(
+        "These pages are too large to send together. Remove one page and try again."
+      );
+      return;
+    }
+
+    isAnalyzingRef.current = true;
     setIsAnalyzing(true);
     setErrorMsg(null);
     setModeBanner(null);
 
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 120000);
+
     try {
-      const response = await fetch("/api/analyze-chapter", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          images: useDemo
-            ? []
-            : selectedImages.map((img) => ({
-                mimeType: img.mimeType,
-                base64: img.base64,
-              })),
-          subjectLanguage: prefs.subjectLanguage,
-          gradeLevel: prefs.gradeLevel,
-          explanationLanguage: prefs.explanationLanguage,
-          useDemo,
-        }),
+      // Send each page as a binary Blob. This avoids building one large
+      // JSON/base64 string in memory right when the scan starts.
+      const form = new FormData();
+      form.append("subjectLanguage", prefs.subjectLanguage);
+      form.append("gradeLevel", String(prefs.gradeLevel));
+      form.append("explanationLanguage", prefs.explanationLanguage);
+      form.append("useDemo", String(useDemo));
+      imagesToSend.forEach((image, index) => {
+        form.append("images", image.blob, `page-${index + 1}.jpg`);
       });
 
-      const data = await response.json();
+      const response = await fetch("/api/analyze-chapter", {
+        method: "POST",
+        body: form,
+        signal: controller.signal,
+      });
+
+      const rawText = await response.text();
+      let data: Record<string, unknown> = {};
+      try {
+        data = rawText ? (JSON.parse(rawText) as Record<string, unknown>) : {};
+      } catch {
+        data = {};
+      }
+
       if (!response.ok) {
         if (data.quota) {
           setQuota(data.quota as QuotaStatus);
         }
-        throw new Error(data.error || "Could not analyze chapter.");
+        const fallback =
+          response.status === 413
+            ? "The page photos are too large to upload. Remove one page and try again."
+            : response.status === 504 || response.status === 502 || response.status === 503
+              ? "The scan service is busy right now. Your pages are still here. Please try again."
+              : "Could not analyze chapter. Your pages are still here. Please try again.";
+        throw new Error(
+          typeof data.error === "string" && data.error ? data.error : fallback
+        );
       }
 
       const lesson = data.lesson as ChapterLesson;
@@ -529,6 +598,9 @@ export default function HomePage() {
         });
       }
 
+      for (const image of imagesToSend) {
+        releaseImagePreview(image);
+      }
       setSelectedImages([]);
       setActiveTab("lesson");
       scrollToTop();
@@ -543,10 +615,22 @@ export default function HomePage() {
         );
       }
     } catch (err) {
-      setErrorMsg(
-        err instanceof Error ? err.message : "Chapter analysis failed."
-      );
+      if (err instanceof DOMException && err.name === "AbortError") {
+        setErrorMsg(
+          "The scan took too long and was stopped. Your pages are still here. Please try again."
+        );
+      } else if (err instanceof TypeError) {
+        setErrorMsg(
+          "Could not reach the scan service. Check your internet connection. Your pages are still here."
+        );
+      } else {
+        setErrorMsg(
+          err instanceof Error ? err.message : "Chapter analysis failed."
+        );
+      }
     } finally {
+      window.clearTimeout(timeoutId);
+      isAnalyzingRef.current = false;
       setIsAnalyzing(false);
     }
   };

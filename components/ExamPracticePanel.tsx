@@ -1,8 +1,13 @@
 "use client";
 
 import Link from "next/link";
-import React, { useRef, useState } from "react";
-import { compressImageFile } from "@/lib/imageCompression";
+import React, { useEffect, useRef, useState } from "react";
+import {
+  blobToBase64,
+  compressImageFile,
+  releaseImagePreview,
+  type CompressedImageResult,
+} from "@/lib/imageCompression";
 import { LANGUAGE_CONFIG } from "@/lib/languages";
 import { saveLocalAttempt } from "@/lib/progressLocal";
 import {
@@ -37,13 +42,21 @@ export function ExamPracticePanel({
     Record<string, HTMLInputElement | HTMLTextAreaElement | null>
   >({});
 
-  const [notebookPhoto, setNotebookPhoto] = useState<{
-    mimeType: string;
-    base64: string;
-    previewUrl: string;
-    compressedKb: number;
-  } | null>(null);
+  const [notebookPhoto, setNotebookPhoto] =
+    useState<CompressedImageResult | null>(null);
   const [isGrading, setIsGrading] = useState(false);
+  const isGradingRef = useRef(false);
+  const notebookPhotoRef = useRef<CompressedImageResult | null>(null);
+
+  useEffect(() => {
+    notebookPhotoRef.current = notebookPhoto;
+  }, [notebookPhoto]);
+
+  useEffect(() => {
+    return () => {
+      releaseImagePreview(notebookPhotoRef.current);
+    };
+  }, []);
   const [gradeError, setGradeError] = useState<string | null>(null);
   const [gradeResult, setGradeResult] = useState<NotebookGradeResult | null>(
     null
@@ -84,9 +97,11 @@ export function ExamPracticePanel({
     const file = e.target.files?.[0];
     if (!file) return;
     setGradeError(null);
+    const previous = notebookPhoto;
     try {
       const compressed = await compressImageFile(file, 1400, 0.82);
       setNotebookPhoto(compressed);
+      releaseImagePreview(previous);
     } catch (err) {
       setGradeError(
         err instanceof Error ? err.message : "Could not process photo."
@@ -114,15 +129,28 @@ export function ExamPracticePanel({
   ];
 
   const handleGrade = async (mode: "typed" | "photo" | "demo") => {
+    if (isGradingRef.current) return;
+    isGradingRef.current = true;
     setIsGrading(true);
     setGradeError(null);
     setGradeModeNotice(null);
+
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 120000);
 
     try {
       const typedSummary = Object.entries(typedAnswers)
         .filter(([, val]) => val.trim().length > 0)
         .map(([id, val]) => `${id}: ${val.trim()}`)
         .join("\n");
+
+      const notebookImage =
+        mode === "photo" && notebookPhoto
+          ? {
+              mimeType: notebookPhoto.mimeType,
+              base64: await blobToBase64(notebookPhoto.blob),
+            }
+          : undefined;
 
       const response = await fetch("/api/grade-notebook", {
         method: "POST",
@@ -134,15 +162,10 @@ export function ExamPracticePanel({
           explanationLanguage: lesson.explanationLanguage,
           questionsContext: allQuestionsContext,
           typedAnswersText: mode === "typed" ? typedSummary : undefined,
-          notebookImage:
-            mode === "photo" && notebookPhoto
-              ? {
-                  mimeType: notebookPhoto.mimeType,
-                  base64: notebookPhoto.base64,
-                }
-              : undefined,
+          notebookImage,
           useDemo: mode === "demo",
         }),
+        signal: controller.signal,
       });
 
       const data = await response.json();
@@ -169,10 +192,16 @@ export function ExamPracticePanel({
         );
       }
     } catch (err) {
-      setGradeError(
-        err instanceof Error ? err.message : "Could not grade answers."
-      );
+      if (err instanceof DOMException && err.name === "AbortError") {
+        setGradeError("The check took too long. Please try again.");
+      } else {
+        setGradeError(
+          err instanceof Error ? err.message : "Could not grade answers."
+        );
+      }
     } finally {
+      window.clearTimeout(timeoutId);
+      isGradingRef.current = false;
       setIsGrading(false);
     }
   };
